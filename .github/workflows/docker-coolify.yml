@@ -1,0 +1,80 @@
+name: Build Coolify Docker Image (ARM64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "VERSION"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "app/**"
+      - "assets/font_assets/**"
+      - "assets/licenses/**"
+      - "deploy/rust/**"
+      - "scripts/build-flutter-web.py"
+      - "scripts/build-text-worker.py"
+      - ".github/workflows/docker-coolify.yml"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-coolify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.5"
+          cache: true
+      - run: flutter pub get
+        working-directory: app
+      - run: python3 scripts/build-flutter-web.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panache-web
+          path: app/build/web
+          if-no-files-found: error
+
+  build-image:
+    needs: build-web
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: panache-web
+          path: app/build/web
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/mikuscat/panache
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/rust/Dockerfile
+          push: true
+          platforms: linux/arm64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
